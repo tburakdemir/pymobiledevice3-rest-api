@@ -246,7 +246,8 @@ class DeviceManager:
                         total_memory_mb += memory_bytes / (1024 * 1024)
 
                         # If bundle_id is specified, get app-specific stats
-                        if bundle_id and process.get("name") == bundle_id:
+                        # Match by bundleIdentifier (the actual bundle ID like "com.apple.mobilesafari")
+                        if bundle_id and process.get("bundleIdentifier") == bundle_id:
                             app_cpu_usage = process_cpu
                             app_memory_mb = memory_bytes / (1024 * 1024)
 
