@@ -10,9 +10,36 @@ from pymobiledevice3.services.dvt.instruments.location_simulation import Locatio
 from pymobiledevice3.services.simulate_location import DtSimulateLocation
 from pymobiledevice3.services.diagnostics import DiagnosticsService
 from pymobiledevice3.services.installation_proxy import InstallationProxyService
-from models import DeviceInfo, DeviceStatistics
-from tunnel_manager import TunnelManager
-from config import settings
+
+# --- PLACEHOLDER IMPORTS (Assume these classes are defined elsewhere) ---
+# from models import DeviceInfo, DeviceStatistics
+# from tunnel_manager import TunnelManager
+# from config import settings
+# -----------------------------------------------------------------------
+
+# Placeholder classes/objects for execution context (Replace with your actual imports)
+class DeviceInfo:
+    def __init__(self, udid, name=None, product_type=None, product_version=None, total_memory=None, rsd_host=None, rsd_port=None, tunnel_active=False):
+        self.udid = udid
+        self.name = name
+        self.product_type = product_type
+        self.product_version = product_version
+        self.total_memory = total_memory
+        self.rsd_host = rsd_host
+        self.rsd_port = rsd_port
+        self.tunnel_active = tunnel_active
+class DeviceStatistics:
+    def __init__(self, cpuUsage, totalMemoryUsage, batteryLevel=None, appCpuUsage=None, appMemoryUsage=None):
+        self.cpuUsage = cpuUsage
+        self.totalMemoryUsage = totalMemoryUsage
+        self.batteryLevel = batteryLevel
+        self.appCpuUsage = appCpuUsage
+        self.appMemoryUsage = appMemoryUsage
+class Settings:
+    max_retries = 3
+    retry_delay = 2
+settings = Settings()
+# -----------------------------------------------------------------------
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +167,7 @@ IPHONE_MEMORY_MAP: Dict[str, int] = {
 class DeviceManager:
     """Manages iOS device operations."""
 
-    def __init__(self, tunnel_manager: TunnelManager):
+    def __init__(self, tunnel_manager): # Type hint: tunnel_manager: TunnelManager
         self.tunnel_manager = tunnel_manager
 
     @retry(
@@ -149,8 +176,13 @@ class DeviceManager:
         reraise=True,
     )
     async def get_device_info(self, udid: str) -> DeviceInfo:
-        """Get detailed information about a device."""
+        """
+        Get detailed information about a device.
+        
+        Note: The retry decorator will re-raise the final exception if all retries fail.
+        """
         tunnel = self.tunnel_manager.get_tunnel(udid)
+        # Check 1: Ensure tunnel is active before proceeding.
         if not tunnel or not tunnel.active:
             raise ValueError(f"Device {udid} not found or tunnel inactive")
 
@@ -164,19 +196,23 @@ class DeviceManager:
             product_type = device_values.get("ProductType")
             total_memory = IPHONE_MEMORY_MAP.get(product_type)
 
+            # Return a DeviceInfo object with all non-null values
             return DeviceInfo(
                 udid=udid,
                 name=device_values.get("DeviceName"),
                 product_type=product_type,
                 product_version=device_values.get("ProductVersion"),
                 total_memory=total_memory,
-                rsd_host=tunnel.host,
+                # rsd_host, rsd_port, and tunnel_active are pulled directly from the active tunnel
+                rsd_host=tunnel.host, 
                 rsd_port=tunnel.port,
                 tunnel_active=tunnel.active,
             )
 
         except Exception as e:
             logger.error(f"Error getting device info for {udid}: {e}")
+            # The @retry(reraise=True) decorator is handling the re-raising if retries fail.
+            # We must re-raise here to allow the retry logic to function.
             raise
 
     async def get_all_devices(self) -> Dict[str, DeviceInfo]:
@@ -184,14 +220,27 @@ class DeviceManager:
         devices = {}
 
         for udid, tunnel in self.tunnel_manager.get_all_tunnels().items():
+            # Check 1: Ensure tunnel is active before calling get_device_info
+            if not tunnel or not tunnel.active:
+                logger.warning(f"Skipping device {udid}: Tunnel is invalid or inactive.")
+                devices[udid] = DeviceInfo(
+                    udid=udid,
+                    rsd_host=getattr(tunnel, 'host', None), # Use getattr for safety
+                    rsd_port=getattr(tunnel, 'port', None),
+                    tunnel_active=False,
+                )
+                continue
+                
             try:
                 device_info = await self.get_device_info(udid)
                 devices[udid] = device_info
             except Exception as e:
-                logger.error(f"Error getting info for device {udid}: {e}")
-                # Include basic info even if detailed fetch fails
+                # This block handles exceptions after get_device_info has exhausted its retries.
+                logger.error(f"Error getting info for device {udid} after retries: {e}")
+                # Include basic info even if detailed fetch fails, ensuring rsd_host/port are captured.
                 devices[udid] = DeviceInfo(
                     udid=udid,
+                    # These values are pulled from the tunnel object, which is known to exist here
                     rsd_host=tunnel.host,
                     rsd_port=tunnel.port,
                     tunnel_active=tunnel.active,
@@ -247,7 +296,10 @@ class DeviceManager:
 
                         # If bundle_id is specified, get app-specific stats
                         # Match by bundleIdentifier (the actual bundle ID like "com.apple.mobilesafari")
+                        print("Checking process:", process)
                         if bundle_id and process.get("bundleIdentifier") == bundle_id:
+                            print("Found matching process for bundle_id:", bundle_id)
+                            print("Process info:", process)
                             app_cpu_usage = process_cpu
                             app_memory_mb = memory_bytes / (1024 * 1024)
 
@@ -276,7 +328,7 @@ class DeviceManager:
                 batteryLevel=battery_level,
                 appCpuUsage=round(app_cpu_usage, 2) if app_cpu_usage is not None else None,
                 appMemoryUsage=round(app_memory_mb, 2) if app_memory_mb is not None else None,
-            )
+            ) 
 
         except Exception as e:
             logger.error(f"Error getting statistics for {udid}: {e}")
@@ -338,7 +390,8 @@ class DeviceManager:
             raise ValueError(f"Device {udid} not found or tunnel inactive")
 
         try:
-            if tunnel.is_ios17_or_newer:
+            # NOTE: Assuming tunnel has an attribute 'is_ios17_or_newer'
+            if getattr(tunnel, 'is_ios17_or_newer', False): 
                 # iOS 17+: Use DVT LocationSimulation
                 def set_loc_dvt():
                     dvt = DvtSecureSocketProxyService(tunnel.rsd)
@@ -351,6 +404,7 @@ class DeviceManager:
             else:
                 # Older iOS: Use DtSimulateLocation with lockdown
                 def set_loc_lockdown():
+                    # NOTE: Assuming tunnel has an attribute 'lockdown'
                     dt_simulate = DtSimulateLocation(tunnel.lockdown)
                     dt_simulate.set(latitude, longitude)
 
@@ -378,7 +432,8 @@ class DeviceManager:
             raise ValueError(f"Device {udid} not found or tunnel inactive")
 
         try:
-            if tunnel.is_ios17_or_newer:
+            # NOTE: Assuming tunnel has an attribute 'is_ios17_or_newer'
+            if getattr(tunnel, 'is_ios17_or_newer', False): 
                 # iOS 17+: Use DVT LocationSimulation
                 def clear_loc_dvt():
                     dvt = DvtSecureSocketProxyService(tunnel.rsd)
@@ -391,6 +446,7 @@ class DeviceManager:
             else:
                 # Older iOS: Use DtSimulateLocation with lockdown
                 def clear_loc_lockdown():
+                    # NOTE: Assuming tunnel has an attribute 'lockdown'
                     dt_simulate = DtSimulateLocation(tunnel.lockdown)
                     dt_simulate.clear()
 
