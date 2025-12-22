@@ -163,6 +163,29 @@ IPHONE_MEMORY_MAP: Dict[str, int] = {
     "iPhone18,4": 12 * 1024 * 1024 * 1024,
 }
 
+IPHONE_CORE_COUNT_MAP: Dict[str, int] = {
+    # iPhone 6s / SE (1st) / 6s Plus (A9) - 2 Cores
+    "iPhone8,1": 2, "iPhone8,2": 2, "iPhone8,4": 2,
+    # iPhone 7 / 7 Plus (A10) - 4 Cores
+    "iPhone9,1": 4, "iPhone9,3": 4, "iPhone9,2": 4, "iPhone9,4": 4,
+    # iPhone 8 / 8 Plus / X (A11) - 6 Cores
+    "iPhone10,1": 6, "iPhone10,4": 6, "iPhone10,2": 6, "iPhone10,5": 6, "iPhone10,3": 6, "iPhone10,6": 6,
+    # iPhone XS / XS Max / XR (A12) - 6 Cores
+    "iPhone11,2": 6, "iPhone11,4": 6, "iPhone11,6": 6, "iPhone11,8": 6,
+    # iPhone 11 Series (A13) - 6 Cores
+    "iPhone12,1": 6, "iPhone12,3": 6, "iPhone12,5": 6, "iPhone12,8": 6,
+    # iPhone 12 Series (A14) - 6 Cores
+    "iPhone13,1": 6, "iPhone13,2": 6, "iPhone13,3": 6, "iPhone13,4": 6,
+    # iPhone 13 Series (A15) - 6 Cores
+    "iPhone14,4": 6, "iPhone14,5": 6, "iPhone14,2": 6, "iPhone14,3": 6, "iPhone14,6": 6, "iPhone14,7": 6, "iPhone14,8": 6,
+    # iPhone 14 Series (A15/A16) - 6 Cores
+    "iPhone15,2": 6, "iPhone15,3": 6, "iPhone15,4": 6, "iPhone15,5": 6,
+    # iPhone 15 Series (A16/A17 Pro) - 6 Cores
+    "iPhone16,1": 6, "iPhone16,2": 6, "iPhone16,3": 6, "iPhone16,4": 6,
+    # iPhone 16 Series - 6 Cores
+    "iPhone17,1": 6, "iPhone17,2": 6, "iPhone17,3": 6, "iPhone17,4": 6, "iPhone17,5": 6,
+    # Varsayılan olarak listede olmayan yeni cihazlar için 6 kabul edeceğiz.
+}
 
 class DeviceManager:
     """Manages iOS device operations."""
@@ -248,6 +271,7 @@ class DeviceManager:
 
         return devices
 
+    
     @retry(
         stop=stop_after_attempt(settings.max_retries),
         wait=wait_exponential(multiplier=settings.retry_delay, min=1, max=10),
@@ -262,57 +286,51 @@ class DeviceManager:
             raise ValueError(f"Device {udid} not found or tunnel inactive")
 
         try:
+            product_type = tunnel.rsd.all_values.get("ProductType", "Unknown")
+            
+            core_count = IPHONE_CORE_COUNT_MAP.get(product_type, 6)
+            
+            logger.debug(f"Device {udid} ({product_type}) has {core_count} cores.")
+
             # Get system statistics using Sysmontap (run in thread as it's blocking)
             def get_stats():
-                # Create DVT secure socket proxy for DVT instruments
                 dvt = DvtSecureSocketProxyService(tunnel.rsd)
                 dvt.perform_handshake()
 
                 with Sysmontap(dvt) as sysmontap:
-                    # Use iter_processes() to get process snapshots
-                    # The first sample doesn't have reliable cpuUsage values,
-                    # so we need to skip it and use the second sample
                     process_iter = sysmontap.iter_processes()
+                    next(process_iter) 
+                    processes = next(process_iter) 
 
-                    # Skip first sample (uninitialized cpuUsage values)
-                    next(process_iter)
-
-                    # Get second sample with accurate CPU data
-                    processes = next(process_iter)
-
-                    # Calculate total CPU usage
-                    cpu_usage = 0.0
+                    cpu_usage_raw = 0.0
                     total_memory_mb = 0.0
                     app_cpu_usage = None
                     app_memory_mb = None
 
-                    # Sum up CPU and memory from all processes
                     for process in processes:
                         process_cpu = process.get("cpuUsage") or 0.0
-                        cpu_usage += process_cpu
-                        # Use physFootprint for physical memory usage
+                        cpu_usage_raw += process_cpu
+                        
                         memory_bytes = process.get("physFootprint") or 0
                         total_memory_mb += memory_bytes / (1024 * 1024)
 
-                        # If bundle_id is specified, get app-specific stats
-                        # Match by bundleIdentifier (the actual bundle ID like "com.apple.mobilesafari")
-                        print("Checking process:", process)
                         if bundle_id and process.get("bundleIdentifier") == bundle_id:
-                            print("Found matching process for bundle_id:", bundle_id)
-                            print("Process info:", process)
-                            app_cpu_usage = process_cpu
+                            # Uygulama CPU'sunu da normalize etmek isteyebilirsiniz, 
+                            # ancak genelde App CPU'su çekirdek bazlı (örn: %120) görmek istenir.
+                            # Eğer App CPU'sunu da %100 üzerinden istiyorsanız burayı da bölün.
+                            app_cpu_usage = process_cpu 
                             app_memory_mb = memory_bytes / (1024 * 1024)
+                    # Ham toplamı çekirdek sayısına bölüyoruz.
+                    normalized_cpu_usage = cpu_usage_raw / core_count
 
-                    return cpu_usage, total_memory_mb, app_cpu_usage, app_memory_mb
+                    return normalized_cpu_usage, total_memory_mb, app_cpu_usage, app_memory_mb
 
-            # Get battery level using DiagnosticsService
+            # Get battery level
             def get_battery():
                 try:
                     diagnostics = DiagnosticsService(tunnel.rsd)
                     battery_info = diagnostics.get_battery()
-                    # Battery info is a list of power sources, get the first one
                     if battery_info and len(battery_info) > 0:
-                        # CurrentCapacity is the battery level percentage
                         return battery_info.get("CurrentCapacity")
                     return None
                 except Exception as e:
@@ -323,7 +341,7 @@ class DeviceManager:
             battery_level = await asyncio.to_thread(get_battery)
 
             return DeviceStatistics(
-                cpuUsage=round(cpu_usage, 2),
+                cpuUsage=round(cpu_usage, 2), 
                 totalMemoryUsage=round(total_memory_mb, 2),
                 batteryLevel=battery_level,
                 appCpuUsage=round(app_cpu_usage, 2) if app_cpu_usage is not None else None,
@@ -333,7 +351,6 @@ class DeviceManager:
         except Exception as e:
             logger.error(f"Error getting statistics for {udid}: {e}")
             raise
-
     @retry(
         stop=stop_after_attempt(settings.max_retries),
         wait=wait_exponential(multiplier=settings.retry_delay, min=1, max=10),
