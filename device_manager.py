@@ -271,17 +271,12 @@ class DeviceManager:
 
         return devices
 
+    
     @retry(
         stop=stop_after_attempt(settings.max_retries),
         wait=wait_exponential(multiplier=settings.retry_delay, min=1, max=10),
         reraise=True,
     )
-    @retry(
-        stop=stop_after_attempt(settings.max_retries),
-        wait=wait_exponential(multiplier=settings.retry_delay, min=1, max=10),
-        reraise=True,
-    )
-
     async def get_device_statistics(
         self, udid: str, bundle_id: Optional[str] = None
     ) -> DeviceStatistics:
